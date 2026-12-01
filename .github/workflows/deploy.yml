@@ -1,38 +1,74 @@
-name: Deploy (Hetzner)
+name: Build images (GHCR)
 
-# Na svaki push na main: SSH na server → git pull → docker compose build + up.
-# Potrebni GitHub secrets (Settings → Secrets and variables → Actions):
-#   HETZNER_HOST     — IP servera
-#   HETZNER_USER     — SSH korisnik (npr. deploy)
-#   HETZNER_SSH_KEY  — privatni SSH ključ (javni je u ~/.ssh/authorized_keys na serveru)
+# Na push: napravi Docker image-e za api/web/admin i pošalji ih na GHCR.
+# Server (deploy/update.sh, systemd timer) na svaka 2 min povuče nove image-e.
+# Ne treba nijedan secret — koristi se ugrađeni GITHUB_TOKEN.
+#
+# Repo variable (Settings → Secrets and variables → Actions → Variables):
+#   BUNNY_LIBRARY_ID — javni ID Bunny Stream biblioteke (ugrađuje se u admin bundle)
 
 on:
   push:
-    branches: [main]
+    branches: [main, hetzner-neon-auth]
   workflow_dispatch: {}
 
 concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/milanjulinac42/spiko-edu
+  API_URL: https://api.spikoedu.rs
+  WEB_URL: https://kurs.spikoedu.rs
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            dockerfile: deploy/api.Dockerfile
+            app: ''
+          - name: web
+            dockerfile: deploy/next.Dockerfile
+            app: web
+          - name: admin
+            dockerfile: deploy/next.Dockerfile
+            app: admin
     steps:
-      - name: Deploy preko SSH
-        uses: appleboy/ssh-action@v1.2.2
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
         with:
-          host: ${{ secrets.HETZNER_HOST }}
-          username: ${{ secrets.HETZNER_USER }}
-          key: ${{ secrets.HETZNER_SSH_KEY }}
-          command_timeout: 25m
-          script: |
-            set -e
-            cd /opt/spikoedu
-            git fetch --prune origin
-            git reset --hard origin/main
-            docker compose -f deploy/docker-compose.yml up -d --build --remove-orphans
-            docker image prune -f
-            sleep 15
-            curl -fsS https://$(grep '^API_DOMAIN=' deploy/.env | cut -d= -f2)/health
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          platforms: linux/amd64
+          build-args: |
+            APP=${{ matrix.app }}
+            NEXT_PUBLIC_API_URL=${{ env.API_URL }}
+            NEXT_PUBLIC_WEB_URL=${{ env.WEB_URL }}
+            NEXT_PUBLIC_BUNNY_LIBRARY_ID=${{ vars.BUNNY_LIBRARY_ID }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.name }}:latest
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.name }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

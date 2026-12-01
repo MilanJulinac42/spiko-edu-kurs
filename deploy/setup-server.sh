@@ -24,7 +24,7 @@ ufw allow 443/tcp
 ufw allow 443/udp
 ufw --force enable
 
-echo "==> Swap 2GB (Next build ume da pojede RAM na manjim serverima)"
+echo "==> Swap 2GB (rezerva za mali server sa 1 GB RAM-a)"
 if ! swapon --show | grep -q /swapfile; then
   fallocate -l 2G /swapfile
   chmod 600 /swapfile
@@ -49,8 +49,36 @@ if [ ! -d "$APP_DIR/.git" ]; then
   git clone "$REPO_URL" "$APP_DIR"
 fi
 chown -R "$DEPLOY_USER:$DEPLOY_USER" "$APP_DIR"
+git config --system --add safe.directory "$APP_DIR"
+
+echo "==> Auto-update: systemd timer na svaka 2 min (deploy/update.sh)"
+cat > /etc/systemd/system/spiko-update.service <<EOF
+[Unit]
+Description=Spiko Edu — povuci nove image-e i restartuj izmenjene servise
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=$DEPLOY_USER
+Environment=APP_DIR=$APP_DIR
+Environment=DEPLOY_BRANCH=${DEPLOY_BRANCH:-main}
+ExecStart=/bin/bash $APP_DIR/deploy/update.sh
+EOF
+cat > /etc/systemd/system/spiko-update.timer <<'EOF'
+[Unit]
+Description=Spiko Edu auto-update (svaka 2 min)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
 
 echo
 echo "Gotovo. Sledeće:"
-echo "  1) cp $APP_DIR/deploy/.env.example $APP_DIR/deploy/.env && nano $APP_DIR/deploy/.env"
-echo "  2) cd $APP_DIR && docker compose -f deploy/docker-compose.yml up -d --build"
+echo "  1) deploy/.env na $APP_DIR/deploy/.env (chmod 600, vlasnik $DEPLOY_USER)"
+echo "  2) systemctl enable --now spiko-update.timer"
