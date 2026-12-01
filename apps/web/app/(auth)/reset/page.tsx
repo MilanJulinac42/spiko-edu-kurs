@@ -3,7 +3,8 @@
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
-import { supabase } from '@/lib/supabase'
+import { resetPassword } from '@/lib/session'
+import Link from 'next/link'
 
 export default function ResetPasswordPage() {
   const router = useRouter()
@@ -13,20 +14,12 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
   const [done, setDone] = useState(false)
+  const [token, setToken] = useState<string | null>(null)
 
-  // Supabase parsira recovery token iz URL hasha pri mount-u i postavi sesiju.
+  // Token stiže kao ?token=... u linku iz mejla
   useEffect(() => {
-    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'PASSWORD_RECOVERY' || event === 'SIGNED_IN') {
-        setReady(true)
-      }
-    })
-    // posle 1s ako event nije stigao, ipak prikaži formu (Supabase već može imati sesiju)
-    const t = setTimeout(() => setReady(true), 1000)
-    return () => {
-      sub.subscription.unsubscribe()
-      clearTimeout(t)
-    }
+    setToken(new URLSearchParams(window.location.search).get('token'))
+    setReady(true)
   }, [])
 
   async function submit(e: React.FormEvent) {
@@ -42,8 +35,8 @@ export default function ResetPasswordPage() {
     }
     setLoading(true)
     try {
-      const { error } = await supabase.auth.updateUser({ password })
-      if (error) throw error
+      if (!token) throw new Error('Link nije ispravan. Zatraži novi reset lozinke.')
+      await resetPassword(token, password)
       setDone(true)
       setTimeout(() => {
         router.replace('/dashboard')
@@ -69,6 +62,20 @@ export default function ResetPasswordPage() {
   if (!ready) {
     return (
       <p className="text-center text-sm text-muted">Učitavanje…</p>
+    )
+  }
+
+  if (!token) {
+    return (
+      <div className="space-y-4 text-center">
+        <h1 className="font-display text-2xl font-extrabold text-ink">Link nije ispravan</h1>
+        <p className="text-sm text-muted">
+          Link za reset je nepotpun ili je istekao.{' '}
+          <Link href="/forgot" className="font-semibold text-primary-dark hover:underline">
+            Zatraži novi link
+          </Link>
+        </p>
+      </div>
     )
   }
 

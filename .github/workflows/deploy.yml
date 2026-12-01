@@ -1,0 +1,38 @@
+name: Deploy (Hetzner)
+
+# Na svaki push na main: SSH na server → git pull → docker compose build + up.
+# Potrebni GitHub secrets (Settings → Secrets and variables → Actions):
+#   HETZNER_HOST     — IP servera
+#   HETZNER_USER     — SSH korisnik (npr. deploy)
+#   HETZNER_SSH_KEY  — privatni SSH ključ (javni je u ~/.ssh/authorized_keys na serveru)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Deploy preko SSH
+        uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.HETZNER_HOST }}
+          username: ${{ secrets.HETZNER_USER }}
+          key: ${{ secrets.HETZNER_SSH_KEY }}
+          command_timeout: 25m
+          script: |
+            set -e
+            cd /opt/spikoedu
+            git fetch --prune origin
+            git reset --hard origin/main
+            docker compose -f deploy/docker-compose.yml up -d --build --remove-orphans
+            docker image prune -f
+            sleep 15
+            curl -fsS https://$(grep '^API_DOMAIN=' deploy/.env | cut -d= -f2)/health

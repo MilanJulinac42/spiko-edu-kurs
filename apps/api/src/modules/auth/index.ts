@@ -1,9 +1,9 @@
 import Elysia, { t } from 'elysia'
 import { eq } from 'drizzle-orm'
 import { db } from '../../db/client'
-import { profiles } from '../../db/schema'
+import { profiles, users } from '../../db/schema'
 import { auth } from '../../middleware/auth'
-import { supabaseAdmin } from '../../services/supabase-admin'
+import { clearSessionCookie } from '../../services/auth-token'
 import {
   deleteAvatar,
   isBunnyStorageConfigured,
@@ -38,7 +38,8 @@ export const authModule = new Elysia({ prefix: '/me' })
         )[0]
     }
 
-    return { user, profile: row ?? null }
+    const { sessionId: _sid, ...publicUser } = user
+    return { user: publicUser, profile: row ?? null }
   })
   .post(
     '/onboarding',
@@ -168,11 +169,16 @@ export const authModule = new Elysia({ prefix: '/me' })
     }
   })
   /**
-   * Brisanje naloga — koristi service_role da bi obrisao auth.users red.
-   * RLS cascade briše profiles → lesson_progress, comments, ratings, itd.
+   * Brisanje naloga — briše `users` red; FK cascade briše profiles →
+   * lesson_progress, comments, ratings, sesije itd.
    */
-  .delete('/', async ({ user, status }) => {
-    const { error } = await supabaseAdmin.auth.admin.deleteUser(user.userId)
-    if (error) return status(500, { error: error.message })
+  .delete('/', async ({ user, set, status }) => {
+    try {
+      await db.delete(users).where(eq(users.id, user.userId))
+    } catch {
+      // npr. postoje uplate ili zakazani časovi (FK bez cascade)
+      return status(409, { error: 'Nalog ne može da se obriše automatski — javi se podršci.' })
+    }
+    set.headers['set-cookie'] = clearSessionCookie()
     return { ok: true }
   })

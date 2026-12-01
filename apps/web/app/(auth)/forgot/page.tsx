@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import { Button } from '@/components/ui/Button'
-import { supabase } from '@/lib/supabase'
+import { requestPasswordReset } from '@/lib/session'
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('')
@@ -16,10 +16,7 @@ export default function ForgotPasswordPage() {
     setError(null)
     setLoading(true)
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/reset`,
-      })
-      if (error) throw error
+      await requestPasswordReset(email)
       setSent(true)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Greška')

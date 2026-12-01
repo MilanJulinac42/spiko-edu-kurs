@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Suspense, useState } from 'react'
-import { supabase } from '@/lib/supabase'
+import { signIn } from '@/lib/session'
 
 function LoginForm() {
   const router = useRouter()
@@ -19,8 +19,7 @@ function LoginForm() {
     setError(null)
     setLoading(true)
     try {
-      const { error } = await supabase.auth.signInWithPassword({ email, password })
-      if (error) throw error
+      await signIn(email, password)
       router.replace(next)
       router.refresh()
     } catch (e) {

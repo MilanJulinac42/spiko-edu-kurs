@@ -1,4 +1,4 @@
--- Streak query grupisše po (user_id, last_viewed_at::date). Bez indeksa,
+-- Custom SQL migration file, put your code below! ---- Streak query grupisše po (user_id, last_viewed_at::date). Bez indeksa,
 -- Postgres mora full scan na lesson_progress za svaki poziv.
 create index if not exists lesson_progress_user_last_viewed_idx
   on public.lesson_progress (user_id, last_viewed_at desc nulls last);

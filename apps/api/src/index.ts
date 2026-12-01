@@ -16,6 +16,7 @@ import { notesModule } from './modules/notes'
 import { progressModule } from './modules/progress'
 import { ratingsModule } from './modules/ratings'
 import { searchModule } from './modules/search'
+import { accountModule, sessionModule } from './modules/session'
 import { subscriptionsModule } from './modules/subscriptions'
 import { webhooksModule } from './modules/webhooks'
 
@@ -83,11 +84,7 @@ export const app = new Elysia()
     set.headers['cache-control'] = 'private, max-age=10, must-revalidate'
   })
   .get('/health', () => ({ ok: true }))
-  /**
-   * Keep-alive: lagan upit ka bazi (`SELECT 1`) da Supabase free tier ne uđe u
-   * auto-pauzu posle 7 dana neaktivnosti. Zove ga GitHub Actions cron dnevno.
-   * Ne dira nijednu tabelu — samo drži konekciju „toplom".
-   */
+  /** DB health check (`SELECT 1`) — za monitoring / ručnu proveru. */
   .get('/keepalive', async ({ status }) => {
     try {
       await db.execute(sql`select 1`)
@@ -96,6 +93,8 @@ export const app = new Elysia()
       return status(503, { ok: false, db: false })
     }
   })
+  .use(sessionModule)
+  .use(accountModule)
   .use(authModule)
   .use(googleAuthModule)
   .use(notesModule)

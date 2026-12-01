@@ -1,290 +1,221 @@
-# Deploy Spiko Edu Kurs
+# Deploy Spiko Edu Kurs — Hetzner + Neon
 
-Kompletan vodič + tracker za produkciju: **Vercel** (web + admin) · **Railway** (api) · **Supabase** (baza/auth) · **Bunny** (video/audio) · **Loopia** (DNS).
+Sve tri aplikacije rade na **jednom Hetzner serveru** (Docker Compose), ispred njih je **Caddy** (reverse proxy + automatski HTTPS). Baza je **Neon** Postgres. Video/audio ostaju na **Bunny**-ju, DNS na **Loopia**-i.
 
-Domeni:
-- `kurs.spikoedu.rs` → student app + marketing (`apps/web`)
-- `admin.spikoedu.rs` → admin panel (`apps/admin`)
-- `api.spikoedu.rs` → backend (`apps/api`)
+```
+                 ┌──────────── Hetzner server ────────────┐
+kurs.spikoedu.rs ─┤                                         │
+admin.spikoedu.rs ┤  Caddy :443 ─┬─ web   (Next.js :3000)  │
+api.spikoedu.rs ──┤              ├─ admin (Next.js :3000)  │
+                  │              └─ api   (Bun :4000) ─────┼──► Neon Postgres
+                  └─────────────────────────────────────────┘
+```
 
 > `spikoedu.rs` (`@` zapis) = postojeći landing → **ne diramo**.
+
+Fajlovi: `deploy/docker-compose.yml`, `deploy/Caddyfile`, `deploy/*.Dockerfile`, `deploy/.env.example`, `deploy/setup-server.sh`, `.github/workflows/deploy.yml`.
 
 ---
 
 ## 📊 Progress tracker
 
-Čekiraj kako napredujemo. Redosled je bitan — svaki korak zavisi od prethodnog.
-
-- [x] **0. Priprema** — kod na GitHub-u, `.env` ignorisani, Supabase/Bunny live
-- [ ] **1. Railway** — API backend live na `api.spikoedu.rs`
-- [ ] **2. Vercel web** — `kurs.spikoedu.rs`
-- [ ] **3. Vercel admin** — `admin.spikoedu.rs`
-- [ ] **4. Loopia DNS** — 3 CNAME zapisa + propagacija
-- [ ] **5. HTTPS** — Let's Encrypt sertifikati izdati (auto)
-- [ ] **6. Supabase Auth** — Site URL + Redirect URLs → produkcija
-- [ ] **7. Bunny webhook** — produkcioni URL
-- [ ] **8. Smoke test** — registracija, login, admin izmena, `/health`
-- [ ] **9. Ema demo** — admin nalog + uživo izmena lekcije
+- [ ] **1. Neon** — projekat + connection stringovi
+- [ ] **2. Server** — `setup-server.sh` (Docker, firewall, swap, deploy korisnik, kod)
+- [ ] **3. `deploy/.env`** — tajne popunjene na serveru
+- [ ] **4. Loopia DNS** — 3 A zapisa na IP servera
+- [ ] **5. Prvo pokretanje** — `docker compose up -d --build`, HTTPS izdat
+- [ ] **6. Admin nalog** — registracija + `role='admin'`
+- [ ] **7. Seed / sadržaj** — seed kurs ili ručni unos
+- [ ] **8. Auto-deploy** — GitHub Actions secrets
+- [ ] **9. Bunny webhook** — produkcioni URL
+- [ ] **10. Smoke test**
 
 ---
 
-## 🗺️ Strategija ukratko
+## 1. Neon
 
-**Redosled i zašto:** API **mora prvi** (web/admin mu se obraćaju preko `NEXT_PUBLIC_API_URL`) → pa Vercel projekti → pa DNS (daju ti CNAME target tek kad postoje) → pa HTTPS (auto po propagaciji) → pa Auth/Webhook prevezivanje → pa test.
+1. [console.neon.tech](https://console.neon.tech) → **New Project** → region **AWS Europe Central 1 (Frankfurt)** (najbliže Hetzner Falkenštajnu/Nirnbergu).
+2. **Connect** → kopiraj dva stringa:
+   - **Pooled** (host sadrži `-pooler`) → `DATABASE_URL`
+   - **Direct** (bez `-pooler`) → `DATABASE_URL_DIRECT` (samo za migracije)
+3. Oba moraju imati `?sslmode=require`.
 
-**Fazni rollout:**
-- **Faza A — interni test:** deploy sva 3 servisa, testiraš sam na produkcionim URL-ovima.
-- **Faza B — Ema demo:** admin nalog za Emu, ona uživo doda/izmeni lekciju.
-- **Faza C — javno:** objaviš kurseve, podeliš `kurs.spikoedu.rs`.
-
-**Baza:** dev i prod dele **isti Supabase projekat** (mali obim, demo faza) — sve migracije (`audio_title`, vokabular…) i seed kurs su **već u produkciji**. Kad krene naplata → odvojiti `staging`.
-
-**Rollback:** Vercel/Railway čuvaju prethodne deploy-e → „Redeploy" stare verzije = instant rollback. Baza ima samo `ADD COLUMN` migracije (nedestruktivno), pa rollback koda ne kvari šemu.
+Šema se pravi **automatski** pri prvom startu API kontejnera (`src/db/migrate.ts` primenjuje `apps/api/drizzle/*`). Nema ručnog SQL-a.
 
 ---
 
-## 0. Pre nego što počneš
+## 2. Server
 
-- [x] GitHub repo push-ovan (`origin/main` = live) — **urađeno**
-- [x] `.env` fajlovi u `.gitignore`, samo `.env.example` u repo-u — **potvrđeno**
-- [ ] Supabase projekat live (Restore ako je auto-pauziran posle 7 dana)
-- [ ] Bunny Stream + Storage zone aktivni
-- [ ] ⚠️ **OpenAI ključ rotiran** (stari je bio izložen u chatu — koristi NOVI u Railway env-u)
+Preporuka: **CX32** (4 vCPU / 8 GB) ili bar **CX22** (2 vCPU / 4 GB — skript dodaje 2 GB swap-a jer Next build zna da pojede RAM). Ubuntu 24.04, lokacija Falkenstein/Nuremberg.
 
----
-
-## 1. Railway — API backend
-
-### 1.1 Setup
-1. [railway.app](https://railway.app) → sign in sa GitHub-om
-2. **New Project → Deploy from GitHub repo** → `spiko-edu-kurs`
-
-### 1.2 Service settings (**Settings**)
-- **Root Directory**: `apps/api`
-- **Build Command**: `bun install`
-- **Start Command**: `bun run src/index.ts`
-- **Watch Paths**: `apps/api/**` (ne re-deploy-uje na izmene u web/admin)
-- **Region**: **Europe (Amsterdam)** — manja latencija ka Srbiji (Settings → General → Region)
-
-### 1.3 Env vars (**Variables** tab)
-
-Prekopiraj iz `apps/api/.env.example` i popuni pravim vrednostima:
-
-```
-PORT=4000
-FRONTEND_ORIGIN=https://kurs.spikoedu.rs,https://admin.spikoedu.rs
-
-# Baza (Supabase pooler — OBAVEZNO port 6543 / transaction mode za serverless)
-DATABASE_URL=postgresql://postgres.xxx:xxx@aws-0-eu-central-1.pooler.supabase.com:6543/postgres
-
-# Supabase Auth
-SUPABASE_URL=https://xxx.supabase.co
-SUPABASE_JWKS_URL=https://xxx.supabase.co/auth/v1/.well-known/jwks.json
-SUPABASE_JWT_AUDIENCE=authenticated
-SUPABASE_SERVICE_KEY=...
-
-# Bunny Stream (video)
-BUNNY_API_KEY=...
-BUNNY_LIBRARY_ID=...
-BUNNY_CDN_HOSTNAME=vz-xxxxx.b-cdn.net
-BUNNY_TOKEN_AUTH_KEY=...
-
-# Bunny Storage (audio + slike)
-BUNNY_STORAGE_ZONE_NAME=spiko-edu
-BUNNY_STORAGE_PASSWORD=...
-BUNNY_STORAGE_CDN_HOSTNAME=spiko-edu.b-cdn.net
-BUNNY_STORAGE_REGION=de
-
-# AI — Anthropic (dva modela)
-ANTHROPIC_API_KEY=...
-ANTHROPIC_MODEL=claude-haiku-4-5-20251001    # AI tutor chat (jeftin/brz)
-ANTHROPIC_MODEL_SMART=claude-sonnet-5         # objašnjenje greške + generisanje kursa (tačniji)
-
-# AI — OpenAI (word lookup prevod; ROTIRAN ključ!)
-OPENAI_API_KEY=sk-...
-OPENAI_MODEL=gpt-4o-mini
-```
-
-**Napomene:**
-- `GOOGLE_CLIENT_ID/SECRET`, `EMAIL_API_KEY/FROM` — nemaju default, ali app **ne pukne** (samo `console.warn`). Ostavi prazno (buduće faze).
-- Bez `OPENAI_API_KEY` word lookup **radi** ali pada nazad na Claude (sporije/skuplje).
-- `ANTHROPIC_MODEL_SMART` i `OPENAI_MODEL` imaju default u kodu, ali ih navedi eksplicitno radi jasnoće.
-
-### 1.4 Custom domain
-**Settings → Networking → Custom Domain** → `api.spikoedu.rs`. Railway daje CNAME target (npr. `xyz.up.railway.app`) — zapamti za DNS.
-
-### 1.5 Deploy + smoke test
-Railway auto-deploy na push. Kad prođe:
 ```bash
-curl https://api.spikoedu.rs/health
-# → {"ok":true}
+scp deploy/setup-server.sh root@<IP>:~
+ssh root@<IP> bash setup-server.sh
 ```
 
-- [ ] Railway service live
-- [ ] Env vars unete (uklj. rotiran OpenAI)
-- [ ] Region = Amsterdam
-- [ ] `/health` vraća `{"ok":true}`
+Skript: instalira Docker, uključi `ufw` (samo 22/80/443), doda swap, napravi korisnika `deploy` (u `docker` grupi), klonira repo u `/opt/spikoedu`.
 
 ---
 
-## 2. Vercel — Web (`kurs.spikoedu.rs`)
+## 3. `deploy/.env`
 
-### 2.1 Setup
-1. [vercel.com](https://vercel.com) → sign in sa GitHub-om
-2. **Add New → Project** → `spiko-edu-kurs`
-3. **Configure:**
-   - **Project Name**: `spiko-edu-kurs-web`
-   - **Framework Preset**: Next.js (auto)
-   - **Root Directory**: `apps/web`
-   - **Build Command**: default (`next build`)
-   - **Install Command**: `npm install --legacy-peer-deps` *(monorepo workspace)*
-
-### 2.2 Env vars
-```
-NEXT_PUBLIC_SUPABASE_URL=https://xxx.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=...
-NEXT_PUBLIC_API_URL=https://api.spikoedu.rs
+```bash
+ssh deploy@<IP>
+cd /opt/spikoedu
+cp deploy/.env.example deploy/.env
+nano deploy/.env
 ```
 
-### 2.3 Deploy + domain
-**Deploy** → **Settings → Domains → Add** → `kurs.spikoedu.rs` (Vercel daje CNAME).
+Obavezno popuni:
 
-- [ ] Web deployed
-- [ ] Env vars unete
-- [ ] Domain dodat
+| Promenljiva | Odakle |
+|---|---|
+| `DATABASE_URL`, `DATABASE_URL_DIRECT` | Neon (korak 1) |
+| `AUTH_JWT_SECRET` | `openssl rand -base64 48` — **nova** vrednost za produkciju |
+| `AUTH_COOKIE_DOMAIN` | `.spikoedu.rs` (već upisano) |
+| `BUNNY_*` | Bunny dashboard (isto kao ranije) |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | ⚠️ API trenutno **ne startuje bez `OPENAI_API_KEY`** |
+| `EMAIL_API_KEY` | Resend — bez njega reset lozinke ne stiže mejlom (link ide samo u log) |
 
----
-
-## 3. Vercel — Admin (`admin.spikoedu.rs`)
-
-Isti koraci kao Web, ali:
-- **Project Name**: `spiko-edu-kurs-admin`
-- **Root Directory**: `apps/admin`
-- **Env vars**:
-  ```
-  NEXT_PUBLIC_SUPABASE_URL=https://xxx.supabase.co
-  NEXT_PUBLIC_SUPABASE_ANON_KEY=...
-  NEXT_PUBLIC_API_URL=https://api.spikoedu.rs
-  NEXT_PUBLIC_BUNNY_LIBRARY_ID=...
-  ```
-- **Custom domain**: `admin.spikoedu.rs`
-
-- [ ] Admin deployed
-- [ ] Env vars unete (uklj. `NEXT_PUBLIC_BUNNY_LIBRARY_ID`)
-- [ ] Domain dodat
+`chmod 600 deploy/.env` — fajl se nikad ne commituje (`.gitignore`).
 
 ---
 
 ## 4. Loopia DNS
 
-Loopia → **Domains** → `spikoedu.rs` → **DNS Editor**. Dodaj 3 zapisa:
+Loopia → **Domains** → `spikoedu.rs` → **DNS Editor**. Obriši stare CNAME-ove (Vercel/Railway) i dodaj:
 
 | Type | Name | Value | TTL |
 |---|---|---|---|
-| CNAME | `api` | `<railway-cname-target>` | 3600 |
-| CNAME | `kurs` | `cname.vercel-dns.com` | 3600 |
-| CNAME | `admin` | `cname.vercel-dns.com` | 3600 |
+| A | `kurs` | `<IP servera>` | 3600 |
+| A | `admin` | `<IP servera>` | 3600 |
+| A | `api` | `<IP servera>` | 3600 |
 
-**`@` A zapis za landing ostaje netaknut.**
+(+ AAAA zapisi sa IPv6 adresom servera, ako želiš IPv6.) **`@` zapis za landing ostaje netaknut.**
 
-Propagacija ~15 min (do 24h). Provera:
 ```bash
-nslookup api.spikoedu.rs
 nslookup kurs.spikoedu.rs
-nslookup admin.spikoedu.rs
 ```
 
-- [ ] 3 CNAME dodata
-- [ ] `@` landing zapis netaknut
-- [ ] Sva 3 poddomena razrešavaju (`nslookup`)
-
 ---
 
-## 5. HTTPS (auto)
+## 5. Prvo pokretanje
 
-Kad DNS propagira, Vercel i Railway **automatski** izdaju Let's Encrypt sertifikate.
+Kad DNS pokazuje na server:
 
-- [ ] `https://api.spikoedu.rs` ✓
-- [ ] `https://kurs.spikoedu.rs` ✓
-- [ ] `https://admin.spikoedu.rs` ✓
-
----
-
-## 6. Supabase Auth — produkcioni URL-ovi
-
-Supabase dashboard → **Authentication → URL Configuration**:
-- **Site URL**: `https://kurs.spikoedu.rs`
-- **Redirect URLs** (dodaj sve): `https://kurs.spikoedu.rs/**`, `https://admin.spikoedu.rs/**`
-
-- [ ] Site URL postavljen
-- [ ] Redirect URLs dodati
-
----
-
-## 7. Bunny webhook
-
-Bunny dashboard → **Stream library → Settings → Webhook URL**:
+```bash
+cd /opt/spikoedu
+docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml logs -f api caddy
 ```
-https://api.spikoedu.rs/webhooks/bunny
+
+- `api` log: `[migrate] done` pa `[api] http://localhost:4000`
+- `caddy` log: `certificate obtained successfully` za sva 3 domena
+
+```bash
+curl https://api.spikoedu.rs/health      # {"ok":true}
+curl https://api.spikoedu.rs/keepalive   # {"ok":true,"db":true}
 ```
-**Send test webhook** da potvrdiš. Posle: upload videa → toast za ~30s–2min.
 
-- [ ] Webhook URL postavljen
-- [ ] Test webhook prošao
+Prvi build traje ~5–10 min (dve Next aplikacije).
 
 ---
 
-## 8. Smoke test (incognito / drugi uređaj)
+## 6. Admin nalog
 
-- [ ] `https://kurs.spikoedu.rs` → landing pun
-- [ ] `/register` → nova registracija
-- [ ] Login → dashboard, kursevi vidljivi
-- [ ] `https://admin.spikoedu.rs` → login admin nalogom
-- [ ] Otvori kurs → sitna izmena → save → toast „Sačuvano"
-- [ ] `curl https://api.spikoedu.rs/health` → `{"ok":true}`
-- [ ] Otvori lekciju sa videom → video igra (Bunny token/CDN ok)
-- [ ] Highlight nemačke reči → prevod (OpenAI/Claude ok)
+1. Registruj se na `https://kurs.spikoedu.rs/register`.
+2. U Neon **SQL Editor**-u:
+   ```sql
+   update profiles set role = 'admin'
+   where id = (select id from users where email = 'tvoj@email.rs');
+   ```
+3. Prijavi se na `https://admin.spikoedu.rs` (isti nalog — cookie važi za ceo `.spikoedu.rs`).
+
+---
+
+## 7. Sadržaj
+
+Baza je nova (stari Supabase podaci se **ne** prenose). Opcije:
+- seed nemačkog A1 kursa:
+  ```bash
+  docker compose -f deploy/docker-compose.yml exec api bun run src/seed/german-a1.ts
+  ```
+- ili ručni unos kroz admin.
 
 ---
 
-## 9. Ema demo (Faza B)
+## 8. Auto-deploy (GitHub Actions)
 
-- [ ] Admin nalog za Emu kreiran (registruje se → `profiles.role='admin'` ručno u Supabase tabeli)
-- [ ] Ema uđe u `admin.spikoedu.rs`
-- [ ] Doda/izmeni lekciju uživo → sačuva
-- [ ] Provera na student strani
+`.github/workflows/deploy.yml` na svaki push na `main`: SSH → `git reset --hard origin/main` → `docker compose up -d --build` → `/health` provera.
+
+1. Lokalno napravi ključ samo za deploy: `ssh-keygen -t ed25519 -f spiko-deploy -N ""`
+2. Javni ključ (`spiko-deploy.pub`) dodaj na serveru u `/home/deploy/.ssh/authorized_keys`.
+3. GitHub repo → **Settings → Secrets and variables → Actions**:
+   - `HETZNER_HOST` = IP servera
+   - `HETZNER_USER` = `deploy`
+   - `HETZNER_SSH_KEY` = sadržaj privatnog `spiko-deploy` fajla
+4. **Actions → Deploy (Hetzner) → Run workflow** za probu.
 
 ---
+
+## 9. Bunny webhook
+
+Bunny → **Stream library → Settings → Webhook URL**: `https://api.spikoedu.rs/webhooks/bunny` → **Send test webhook**.
+
+---
+
+## 10. Smoke test (incognito)
+
+- [ ] `https://kurs.spikoedu.rs` → landing
+- [ ] `/register` → nov nalog → dashboard
+- [ ] Odjava → `/dashboard` vraća na `/login`
+- [ ] `/forgot` → mejl stiže → `/reset?token=…` → nova lozinka radi
+- [ ] Podešavanja → promena lozinke (traži trenutnu)
+- [ ] `https://admin.spikoedu.rs` → admin login → izmena kursa → „Sačuvano"
+- [ ] Lekcija sa videom igra (Bunny)
+- [ ] Highlight reči → prevod
+
+---
+
+## 🔧 Operativa
+
+```bash
+cd /opt/spikoedu
+docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml logs -f --tail=100 api
+docker compose -f deploy/docker-compose.yml restart api
+```
+
+**Rollback:** `git reset --hard <stari-commit> && docker compose -f deploy/docker-compose.yml up -d --build`. Neon ima **point-in-time restore** (Branches → Restore) za bazu.
+
+**Nova migracija:** izmeni `apps/api/src/db/schema.ts` → `npm run db:generate` → commit `apps/api/drizzle/*` → deploy (primeni se sama pri startu).
 
 ## 🔧 Troubleshooting
 
-**„Failed to fetch" u web/admin-u**
-→ `NEXT_PUBLIC_API_URL` pogrešan, ili CORS. `FRONTEND_ORIGIN` (Railway) mora imati **oba** domena, comma-separated.
+**Login prođe, ali odmah vraća na `/login`**
+→ `AUTH_JWT_SECRET` nije isti za api i web/admin (u compose-u svi čitaju isti iz `deploy/.env` — proveri da nije prazan), ili `AUTH_COOKIE_DOMAIN` nije `.spikoedu.rs`.
 
-**Vercel „Invalid Configuration" (sertifikat)**
-→ DNS još nije propagiran ili pogrešan CNAME. Sačekaj 30 min / proveri `nslookup`.
+**„Failed to fetch" / CORS**
+→ `FRONTEND_ORIGIN` mora imati oba domena, comma-separated, sa `https://`.
 
-**Railway: „Cannot find module @spiko/shared"**
-→ Workspace nije instaliran. **Install Command**: `cd ../.. && bun install`.
+**Caddy ne dobija sertifikat**
+→ DNS još ne pokazuje na server, ili su portovi 80/443 zatvoreni (`ufw status`).
 
-**Vercel build pada na peer deps**
-→ **Install Command**: `npm install --legacy-peer-deps`.
+**Build pukne sa „Killed" / OOM**
+→ server ima premalo RAM-a; proveri swap (`swapon --show`) ili uzmi CX32.
 
-**Supabase konekcije se troše / timeout**
-→ `DATABASE_URL` mora biti port **6543** (transaction mode), ne 5432.
-
-**Video ne igra u produkciji**
-→ Proveri `BUNNY_CDN_HOSTNAME` i `BUNNY_TOKEN_AUTH_KEY`; token potpisivanje zavisi od tačnog hostname-a.
+**Video ne igra**
+→ `BUNNY_CDN_HOSTNAME` i `BUNNY_TOKEN_AUTH_KEY`; token potpis zavisi od tačnog hostname-a.
 
 ---
 
-## 📌 Roadmap posle deploy-a (buduće faze / aneksi)
+## 📌 Roadmap posle deploy-a
 
 | Prioritet | Stavka | Detalj |
 |---|---|---|
-| **Uskoro** (pre javnog lansiranja) | **Email — Resend** | Brendiran transakcioni mejl (`spikoedu.rs`). Auth već radi preko Supabase, ali free limit ~3–4/sat → Resend pre pravih registracija. `EMAIL_*` env. |
-| **Aneks** | **Zakazivanje časova** | Google Calendar (Emin) + Zoom link. Booking termina → sync → Zoom poziv. |
+| **Odmah** | **Resend domen** | Verifikuj `spikoedu.rs` u Resend-u, upiši `EMAIL_API_KEY` — bez toga reset lozinke ne stiže. |
+| **Aneks** | **Zakazivanje časova** | Google Calendar (Emin) + Zoom link. |
 | **Kasnije** | **Raiffeisen naplata** | `https://api.spikoedu.rs/payments/callback` (HMAC). NIKAD Stripe. |
 | **Kasnije** | **Whisper transkript** | OpenAI ključ već postoji. |
 | **Faza „ko zna koja"** | **Google OAuth login** | `GOOGLE_*` env. |
-| **Kad krene naplata** | **Staging Supabase** | Odvojiti dev od prod baze. |
+| **Kad krene naplata** | **Staging baza** | Neon branch `staging` za testiranje. |

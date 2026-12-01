@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import { Button } from '@/components/ui/Button'
-import { supabase } from '@/lib/supabase'
+import { signIn, signUp } from '@/lib/session'
 
 type Mode = 'login' | 'register'
 
@@ -25,18 +25,12 @@ export function AuthForm({ mode }: { mode: Mode }) {
     setLoading(true)
     try {
       if (mode === 'register') {
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: { data: { full_name: fullName } },
-        })
-        if (error) throw error
+        await signUp(email, password, fullName)
         router.replace('/dashboard')
         router.refresh()
         return
       } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password })
-        if (error) throw error
+        await signIn(email, password)
       }
       router.replace(next)
       router.refresh()

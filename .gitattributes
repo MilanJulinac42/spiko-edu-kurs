@@ -1,0 +1,4 @@
+# Skripte i konfiguracija koje se izvršavaju na Linux serveru — uvek LF
+*.sh text eol=lf
+deploy/** text eol=lf
+*.yml text eol=lf

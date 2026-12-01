@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { api } from '@/lib/api'
-import { supabase } from '@/lib/supabase'
+import { signOut } from '@/lib/session'
 import { Logo } from './Logo'
 import { DialogRoot } from './dialog'
 import { ToastRoot } from './toast'
@@ -152,7 +152,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           <button
             className="btn secondary"
             onClick={async () => {
-              await supabase.auth.signOut()
+              await signOut()
               router.replace('/login')
               router.refresh()
             }}
@@ -301,7 +301,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           className="btn ghost"
           style={{ marginTop: '0.35rem', fontSize: '0.82rem', width: '100%', justifyContent: 'flex-start' }}
           onClick={async () => {
-            await supabase.auth.signOut()
+            await signOut()
             router.replace('/login')
             router.refresh()
           }}

@@ -18,8 +18,36 @@ const createdAt = () =>
   timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 
 // ---------- USERS ----------
+/**
+ * Nalozi — sopstveni auth (bez Supabase-a). Email je uvek lowercase.
+ * Lozinka: argon2id hash preko `Bun.password`.
+ */
+export const users = pgTable(
+  'users',
+  {
+    id: id(),
+    email: text('email').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    emailUnique: uniqueIndex('users_email_unique').on(t.email),
+  }),
+)
+
+/** Jednokratni tokeni za reset lozinke. Čuva se samo SHA-256 hash tokena. */
+export const passwordResetTokens = pgTable('password_reset_tokens', {
+  id: id(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  createdAt: createdAt(),
+})
+
 export const profiles = pgTable('profiles', {
-  id: uuid('id').primaryKey(),
+  id: uuid('id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   fullName: text('full_name'),
   avatarUrl: text('avatar_url'),
   role: text('role').notNull().default('student'),
@@ -259,7 +287,7 @@ export const userSessions = pgTable(
   {
     id: id(),
     userId: uuid('user_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
-    /** Supabase JWT `session_id` claim — stabilan kroz refresh, nov po loginu. */
+    /** `sid` claim iz našeg JWT-a — nov po svakom loginu. */
     sessionId: text('session_id').notNull(),
     /** Kratak opis uređaja (user-agent sažetak) za prikaz. */
     deviceInfo: text('device_info'),
