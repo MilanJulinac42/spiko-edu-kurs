@@ -1,7 +1,12 @@
+import path from 'node:path'
 import type { NextConfig } from 'next'
 
 const config: NextConfig = {
   transpilePackages: ['@spiko/shared'],
+
+  // Self-hosted (Hetzner/Docker): standalone server bundle, tracing iz root-a monorepo-a.
+  output: 'standalone',
+  outputFileTracingRoot: path.join(__dirname, '../../'),
 
   // Eden treaty `App` tip se lanča iz apps/api/src/index (typeof app). U Vercel
   // izolovanom build-u apps/api zavisnosti (elysia, drizzle, bun-types) nisu

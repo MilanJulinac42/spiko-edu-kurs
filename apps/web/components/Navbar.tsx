@@ -6,7 +6,7 @@ import { Container } from '@/components/ui/Container'
 import { Button } from '@/components/ui/Button'
 import { Logo } from '@/components/Logo'
 import { SearchModal } from '@/components/SearchModal'
-import { supabase } from '@/lib/supabase'
+import { signOut as endSession } from '@/lib/session'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 
@@ -33,7 +33,7 @@ export function Navbar({ variant = 'marketing' }: { variant?: Variant }) {
   const [open, setOpen] = useState(false)
 
   async function signOut() {
-    await supabase.auth.signOut()
+    await endSession()
     router.replace('/')
     router.refresh()
   }

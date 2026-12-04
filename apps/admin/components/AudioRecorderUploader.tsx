@@ -102,10 +102,9 @@ export function AudioRecorderUploader({
       form.append('file', blob, `recording.${ext}`)
       // Eden ne podržava multipart elegantno — direkt fetch sa auth cookie-jem.
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
-      const token = await getAuthToken()
       const res = await fetch(`${apiBase}/admin/audio/upload`, {
         method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        credentials: 'include',
         body: form,
       })
       if (!res.ok) {
@@ -149,12 +148,11 @@ export function AudioRecorderUploader({
     void (async () => {
       try {
         const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
-        const token = await getAuthToken()
         await fetch(`${apiBase}/admin/audio/delete`, {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'content-type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify({ url: value }),
         })
@@ -382,12 +380,3 @@ function formatTime(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-async function getAuthToken(): Promise<string | null> {
-  try {
-    const { supabase } = await import('@/lib/supabase')
-    const { data } = await supabase.auth.getSession()
-    return data.session?.access_token ?? null
-  } catch {
-    return null
-  }
-}

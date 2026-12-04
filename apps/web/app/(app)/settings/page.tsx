@@ -7,7 +7,7 @@ import { Container } from '@/components/ui/Container'
 import { Button } from '@/components/ui/Button'
 import { AvatarUpload } from '@/components/AvatarUpload'
 import { api } from '@/lib/api'
-import { supabase } from '@/lib/supabase'
+import { changeEmail, changePassword, signOut } from '@/lib/session'
 
 type Me = {
   user: { userId: string; email: string | null; role: string }
@@ -48,7 +48,7 @@ export default function SettingsPage() {
         <AccountSection email={me.user.email ?? ''} />
         <DangerZone
           onDeleted={async () => {
-            await supabase.auth.signOut()
+            await signOut()
             router.replace('/login')
             router.refresh()
           }}
@@ -170,11 +170,14 @@ function ProfileSection({ me, onSaved }: { me: Me; onSaved: () => void }) {
 /* ───── Account (email + password) ───── */
 
 function AccountSection({ email }: { email: string }) {
+  const [currentEmail, setCurrentEmail] = useState(email)
   const [newEmail, setNewEmail] = useState(email)
+  const [emailPassword, setEmailPassword] = useState('')
   const [savingEmail, setSavingEmail] = useState(false)
   const [emailMsg, setEmailMsg] = useState<string | null>(null)
   const [emailError, setEmailError] = useState<string | null>(null)
 
+  const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [savingPass, setSavingPass] = useState(false)
@@ -184,12 +187,18 @@ function AccountSection({ email }: { email: string }) {
   async function updateEmail() {
     setEmailError(null)
     setEmailMsg(null)
-    if (!newEmail || newEmail === email) return
+    if (!newEmail || newEmail === currentEmail) return
+    if (!emailPassword) {
+      setEmailError('Unesi lozinku za potvrdu.')
+      return
+    }
     setSavingEmail(true)
     try {
-      const { error } = await supabase.auth.updateUser({ email: newEmail })
-      if (error) throw error
-      setEmailMsg('Potvrdi promenu klikom na link u mejlu (pošaljen je i na staru i na novu adresu).')
+      const res = await changeEmail(newEmail, emailPassword)
+      setCurrentEmail(res.email)
+      setNewEmail(res.email)
+      setEmailPassword('')
+      setEmailMsg('Email promenjen.')
     } catch (e) {
       setEmailError(e instanceof Error ? e.message : 'Greška')
     } finally {
@@ -210,9 +219,9 @@ function AccountSection({ email }: { email: string }) {
     }
     setSavingPass(true)
     try {
-      const { error } = await supabase.auth.updateUser({ password: newPassword })
-      if (error) throw error
-      setPassMsg('Lozinka promenjena.')
+      await changePassword(currentPassword, newPassword)
+      setPassMsg('Lozinka promenjena. Ostali uređaji su odjavljeni.')
+      setCurrentPassword('')
       setNewPassword('')
       setConfirm('')
     } catch (e) {
@@ -234,10 +243,23 @@ function AccountSection({ email }: { email: string }) {
               className="w-full rounded-xl border border-ink/10 bg-white px-4 py-2.5 text-sm outline-none focus:border-primary"
             />
           </Field>
+          {newEmail !== currentEmail && (
+            <div className="mt-3">
+              <Field label="Lozinka (potvrda)">
+                <input
+                  type="password"
+                  value={emailPassword}
+                  onChange={(e) => setEmailPassword(e.target.value)}
+                  autoComplete="current-password"
+                  className="w-full rounded-xl border border-ink/10 bg-white px-4 py-2.5 text-sm outline-none focus:border-primary"
+                />
+              </Field>
+            </div>
+          )}
           {emailError && <p className="mt-1 text-xs text-red-600">{emailError}</p>}
           {emailMsg && <p className="mt-1 text-xs text-primary-dark">✓ {emailMsg}</p>}
           <div className="mt-3 flex justify-end">
-            <Button variant="outline" size="sm" onClick={updateEmail} disabled={savingEmail || newEmail === email}>
+            <Button variant="outline" size="sm" onClick={updateEmail} disabled={savingEmail || newEmail === currentEmail}>
               {savingEmail ? 'Šaljem…' : 'Promeni email'}
             </Button>
           </div>
@@ -248,6 +270,17 @@ function AccountSection({ email }: { email: string }) {
         <div>
           <p className="text-sm font-bold text-ink">Promena lozinke</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <Field label="Trenutna lozinka">
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
+                  className="w-full rounded-xl border border-ink/10 bg-white px-4 py-2.5 text-sm outline-none focus:border-primary"
+                />
+              </Field>
+            </div>
             <Field label="Nova lozinka">
               <input
                 type="password"
@@ -274,7 +307,7 @@ function AccountSection({ email }: { email: string }) {
               variant="outline"
               size="sm"
               onClick={updatePassword}
-              disabled={savingPass || !newPassword || !confirm}
+              disabled={savingPass || !currentPassword || !newPassword || !confirm}
             >
               {savingPass ? 'Snimam…' : 'Promeni lozinku'}
             </Button>

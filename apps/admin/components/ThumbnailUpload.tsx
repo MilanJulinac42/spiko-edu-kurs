@@ -1,7 +1,6 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { supabase } from '@/lib/supabase'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL!
 const TARGET_W = 1280
@@ -52,16 +51,13 @@ export function ThumbnailUpload({
     setBusy('upload')
     try {
       const blob = await resizeAndCropToJpeg(file, TARGET_W, TARGET_H, JPEG_QUALITY)
-      const { data } = await supabase.auth.getSession()
-      const token = data.session?.access_token
-      if (!token) throw new Error('Nisi prijavljen.')
 
       const form = new FormData()
       form.append('file', blob, 'thumbnail.jpg')
 
       const res = await fetch(`${API_URL}/admin/courses/${courseId}/thumbnail`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${token}` },
+        credentials: 'include',
         body: form,
       })
 
@@ -82,13 +78,10 @@ export function ThumbnailUpload({
     setError(null)
     setBusy('delete')
     try {
-      const { data } = await supabase.auth.getSession()
-      const token = data.session?.access_token
-      if (!token) throw new Error('Nisi prijavljen.')
 
       const res = await fetch(`${API_URL}/admin/courses/${courseId}/thumbnail`, {
         method: 'DELETE',
-        headers: { authorization: `Bearer ${token}` },
+        credentials: 'include',
       })
       if (!res.ok) {
         const json = (await res.json().catch(() => ({}))) as { error?: string }

@@ -1,0 +1,32 @@
+# Caddy — reverse proxy + automatski HTTPS (Let's Encrypt) za sva tri poddomena.
+{
+	email {$ACME_EMAIL}
+}
+
+(common) {
+	encode zstd gzip
+	header -Server
+	log {
+		output stdout
+		format console
+	}
+}
+
+{$WEB_DOMAIN} {
+	import common
+	reverse_proxy web:3000
+}
+
+{$ADMIN_DOMAIN} {
+	import common
+	reverse_proxy admin:3000
+}
+
+{$API_DOMAIN} {
+	import common
+	# Upload videa/audija ide kroz API — dozvoli veće body-je
+	request_body {
+		max_size 200MB
+	}
+	reverse_proxy api:4000
+}

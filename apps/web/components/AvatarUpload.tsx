@@ -1,7 +1,6 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { supabase } from '@/lib/supabase'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL!
 const TARGET_SIZE = 512
@@ -48,16 +47,13 @@ export function AvatarUpload({
     setBusy('upload')
     try {
       const blob = await resizeAndCropToJpeg(file, TARGET_SIZE, JPEG_QUALITY)
-      const { data } = await supabase.auth.getSession()
-      const token = data.session?.access_token
-      if (!token) throw new Error('Nisi prijavljen.')
 
       const form = new FormData()
       form.append('file', blob, 'avatar.jpg')
 
       const res = await fetch(`${API_URL}/me/avatar`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${token}` },
+        credentials: 'include',
         body: form,
       })
 
@@ -80,13 +76,10 @@ export function AvatarUpload({
     setError(null)
     setBusy('delete')
     try {
-      const { data } = await supabase.auth.getSession()
-      const token = data.session?.access_token
-      if (!token) throw new Error('Nisi prijavljen.')
 
       const res = await fetch(`${API_URL}/me/avatar`, {
         method: 'DELETE',
-        headers: { authorization: `Bearer ${token}` },
+        credentials: 'include',
       })
       if (!res.ok) {
         const json = (await res.json().catch(() => ({}))) as { error?: string }

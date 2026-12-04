@@ -4,28 +4,22 @@ import { env } from '../env'
 import * as schema from './schema'
 
 /**
- * Postgres pool — tunovan za Supabase pooler i Bun --hot reload.
+ * Postgres pool — Neon.
  *
- * Problem: Supabase free tier pooler ima `pool_size: 15` u session mode-u
- * (port 5432). Svaki Bun --hot reload pravi novu `postgres()` instancu, a
- * stare konekcije ostaju otvorene dok ih Supabase ne prekine (~10 min).
- * Posle nekoliko save-ova → 15/15 zauzeto → EMAXCONNSESSION.
+ * DATABASE_URL = Neon **pooled** konekcija (host sa `-pooler`, `?sslmode=require`).
+ * Neon pooler je PgBouncer u transaction mode-u → `prepare: false` je obavezno.
+ * Migracije idu preko DATABASE_URL_DIRECT (host bez `-pooler`), vidi drizzle.config.ts.
  *
- * Rešenja:
- *  - max: 3 (umesto 10) — manje konekcija po instanci, više prostora za HMR overlap
- *  - idle_timeout: 20s — vraća idle konekcije pool-u brzo
- *  - max_lifetime: 60s — periodično rotira konekcije
- *  - connect_timeout: 10s — ne visi kad je Supabase degradiran
- *
- * Pravi fix: DATABASE_URL na port 6543 (transaction mode) — pgbouncer
- * multipleksira konekcije po transakciji, bez session sticky-ja.
+ * API je jedan dugoživući proces na Hetzneru, pa je pool od 10 sasvim dovoljan.
+ * Neon compute može da se uspava posle neaktivnosti — prvi upit posle toga traje
+ * ~0.5s duže, connect_timeout to pokriva.
  */
 const queryClient = postgres(env.DATABASE_URL, {
-  max: 3,
+  max: 10,
   prepare: false,
-  idle_timeout: 20,
-  max_lifetime: 60,
-  connect_timeout: 10,
+  idle_timeout: 30,
+  max_lifetime: 30 * 60,
+  connect_timeout: 15,
 })
 
 export const db = drizzle(queryClient, { schema })

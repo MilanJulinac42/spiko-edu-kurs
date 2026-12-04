@@ -1,7 +1,10 @@
-import { createServerClient, type CookieOptions } from '@supabase/ssr'
+import { jwtVerify } from 'jose'
 import { NextResponse, type NextRequest } from 'next/server'
 
 const PUBLIC_PATHS = ['/login', '/_next', '/favicon.ico']
+
+const SESSION_COOKIE = 'spiko_session'
+const secret = new TextEncoder().encode(process.env.AUTH_JWT_SECRET ?? '')
 
 export async function middleware(req: NextRequest) {
   const path = req.nextUrl.pathname
@@ -9,27 +12,18 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next()
   }
 
-  const res = NextResponse.next({ request: req })
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll: () => req.cookies.getAll(),
-        setAll: (toSet: { name: string; value: string; options: CookieOptions }[]) => {
-          for (const { name, value, options } of toSet) {
-            res.cookies.set(name, value, options)
-          }
-        },
-      },
-    },
-  )
+  const token = req.cookies.get(SESSION_COOKIE)?.value
+  let authed = false
+  if (token) {
+    try {
+      await jwtVerify(token, secret, { issuer: 'spiko-api', algorithms: ['HS256'] })
+      authed = true
+    } catch {
+      /* nevažeći / istekao */
+    }
+  }
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
-  if (!user) {
+  if (!authed) {
     const url = req.nextUrl.clone()
     url.pathname = '/login'
     url.searchParams.set('next', path)
@@ -38,7 +32,7 @@ export async function middleware(req: NextRequest) {
 
   // Role provera ide kroz backend (/me vraća role).
   // Frontend layout dodatno blokira ne-admin korisnike sa lepom porukom.
-  return res
+  return NextResponse.next()
 }
 
 export const config = {

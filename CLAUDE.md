@@ -17,8 +17,8 @@ Lightweight context fajl koji svaka AI sesija učita pri pokretanju u root-u rep
 
 - **Frontend:** Next.js 15 (App Router), Tailwind v4, SWR, dnd-kit, TipTap
 - **Backend:** Bun runtime, Elysia framework, Eden type-safe klijent
-- **Baza:** Supabase Postgres preko Drizzle ORM
-- **Auth:** Supabase Auth (JWT)
+- **Baza:** Neon Postgres preko Drizzle ORM (migracije u `apps/api/drizzle`, primenjuju se automatski pri startu API-ja)
+- **Auth:** sopstveni (`apps/api/src/modules/session`) — argon2id lozinke, HS256 JWT u httpOnly cookie-ju `spiko_session` (domen `.spikoedu.rs`), sesije u `user_sessions`
 - **Video:** Bunny Stream (TUS upload, HLS playback)
 - **AI:** Anthropic Claude Haiku 4.5 za tutor / quick lookup / explain wrong
 
@@ -53,7 +53,7 @@ Sav budući kod za naplatu ide preko **Raiffeisen Bank payment gateway-a** (form
 Milan Julinac (JM-IT preduzetnik) je **jedini autor**. U commit porukama **NIKAD** ne dodaj `Co-Authored-By` tag ili sličan.
 
 ### .env fajlovi se NIKAD ne commituju
-Svi tajni ključevi (Supabase service key, Bunny API key, Anthropic API key, JWT secret) ostaju samo lokalno.
+Svi tajni ključevi (Neon URL, AUTH_JWT_SECRET, Bunny API key, Anthropic API key) ostaju samo lokalno / u `deploy/.env` na serveru.
 
 ## Brand
 
@@ -76,7 +76,7 @@ cd apps/web && npm run dev
 cd apps/admin && npm run dev
 ```
 
-Supabase free tier auto-pauzira posle 7 dana — `Restore project` u dashboard-u pre rada.
+`AUTH_JWT_SECRET` mora biti isti u `apps/api/.env`, `apps/web/.env.local` i `apps/admin/.env.local`.
 
 ## Out of scope (eksplicitno nije deo isporuke)
 
@@ -86,10 +86,10 @@ Ostalo su **buduće faze / posebni aneksi ugovora**, po prioritetu:
 
 | Prioritet | Stavka | Napomena |
 |---|---|---|
-| **Uskoro** (pre javnog lansiranja) | **Email — Resend** | Brendiran transakcioni mejl (`spikoedu.rs`). Auth mejlovi (potvrda/reset) VEĆ rade preko Supabase; free limit ~3–4/sat + generički brend → Resend pre pravih registracija. `EMAIL_*` env. |
+| **Uskoro** (pre javnog lansiranja) | **Email — Resend** | Brendiran transakcioni mejl (`spikoedu.rs`). Resend klijent je već u `services/email.ts` (reset lozinke) — treba samo verifikovati domen u Resend-u i postaviti `EMAIL_API_KEY`. |
 | **Aneks** | **Zakazivanje časova** | Ema drži termine na **Google Calendar**, pozive preko **Zoom-a**. Feature = booking + sync sa kalendarom + Zoom link. Zaseban veći posao. |
 | **Kasnije** | **Raiffeisen naplata** | Form-redirect + HMAC callback (`/payments/callback`). NIKAD Stripe. |
 | **Kasnije** | **Whisper transkript** | OpenAI ključ već postoji. |
 | **Faza „ko zna koja"** | **Google OAuth login** | Zasebno od Calendar-a. `GOOGLE_*` env. |
 
-Deploy: **Vercel** (web+admin) + **Railway** (api) + **Loopia** DNS — vidi `DEPLOY.md`.
+Deploy: sve na **Hetzner** serveru (Docker Compose + Caddy, `deploy/`) + **Neon** baza + **Loopia** DNS — vidi `DEPLOY.md`.

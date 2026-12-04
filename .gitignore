@@ -12,6 +12,8 @@ out/
 .env
 .env.local
 .env.*.local
+.env.txt
+*.env.txt
 
 # bun
 bun.lock

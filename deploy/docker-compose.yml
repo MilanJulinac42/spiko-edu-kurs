@@ -1,0 +1,76 @@
+# Spiko Edu — produkcija na Hetzner serveru.
+# Image-e pravi GitHub Actions (.github/workflows/deploy.yml) i šalje na GHCR;
+# server ih samo povlači (deploy/update.sh, pokreće ga systemd timer).
+#
+# Ručno (iz root-a repo-a na serveru):
+#   docker compose -f deploy/docker-compose.yml pull
+#   docker compose -f deploy/docker-compose.yml up -d
+# Sve tajne su u deploy/.env (NIKAD u git-u) — vidi deploy/.env.example.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '5'
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL}
+      WEB_DOMAIN: ${WEB_DOMAIN}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+      - web
+      - admin
+    logging: *logging
+
+  api:
+    image: ghcr.io/milanjulinac42/spiko-edu-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: '4000'
+    healthcheck:
+      test: ['CMD', 'bun', '-e', "fetch('http://localhost:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    mem_limit: 400m
+    logging: *logging
+
+  web:
+    image: ghcr.io/milanjulinac42/spiko-edu-web:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
+    depends_on:
+      - api
+    mem_limit: 300m
+    logging: *logging
+
+  admin:
+    image: ghcr.io/milanjulinac42/spiko-edu-admin:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET}
+    depends_on:
+      - api
+    mem_limit: 300m
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:

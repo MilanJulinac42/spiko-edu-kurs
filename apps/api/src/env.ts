@@ -6,10 +6,16 @@ const EnvSchema = t.Object({
 
   DATABASE_URL: t.String(),
 
-  SUPABASE_URL: t.String(),
-  SUPABASE_JWKS_URL: t.String(),
-  SUPABASE_JWT_AUDIENCE: t.String({ default: 'authenticated' }),
-  SUPABASE_SERVICE_KEY: t.String(),
+  // Sopstveni auth — HS256 tajna (min 32 nasumična karaktera, `openssl rand -base64 48`).
+  // ISTA vrednost mora biti i u web/admin env-u (Next middleware verifikuje cookie).
+  AUTH_JWT_SECRET: t.String(),
+  // Domen session cookie-ja. Produkcija: `.spikoedu.rs` (deli se između kurs/admin/api).
+  // Lokalno prazno (localhost cookie važi za sve portove).
+  AUTH_COOKIE_DOMAIN: t.String({ default: '' }),
+  // Trajanje sesije u danima.
+  AUTH_SESSION_DAYS: t.String({ default: '30' }),
+  // Javni URL student aplikacije — za linkove u mejlovima (reset lozinke).
+  APP_URL: t.String({ default: 'http://localhost:3000' }),
 
   BUNNY_API_KEY: t.String(),
   BUNNY_LIBRARY_ID: t.String(),
@@ -50,8 +56,9 @@ const EnvSchema = t.Object({
   // izbaci najstariju. Prazno/0 = isključeno (bez ograničenja).
   MAX_ACTIVE_SESSIONS: t.String({ default: '2' }),
 
-  EMAIL_API_KEY: t.String(),
-  EMAIL_FROM: t.String(),
+  // Resend (resend.com) API ključ. Prazno = mejl se ne šalje, link se loguje u konzolu.
+  EMAIL_API_KEY: t.String({ default: '' }),
+  EMAIL_FROM: t.String({ default: 'Spiko Edu <no-reply@spikoedu.rs>' }),
 })
 
 function parse() {

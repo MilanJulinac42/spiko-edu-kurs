@@ -1,6 +1,6 @@
 import { and, between, eq } from 'drizzle-orm'
 import { db } from '../db/client'
-import { bookings, profiles } from '../db/schema'
+import { bookings, users } from '../db/schema'
 import { sendEmail } from '../services/email'
 
 /**
@@ -39,19 +39,19 @@ export async function sendBookingReminders() {
       )
 
     for (const b of rows) {
-      const [p] = await db
-        .select({ fullName: profiles.fullName })
-        .from(profiles)
-        .where(eq(profiles.id, b.studentId))
+      const [u] = await db
+        .select({ email: users.email })
+        .from(users)
+        .where(eq(users.id, b.studentId))
         .limit(1)
+      if (!u) continue
       await sendEmail({
-        to: '', // TODO: profil/email iz auth.users
+        to: u.email,
         subject: `Podsetnik (${range.label}) — Spiko konverzacija`,
         html: `<p>Vaš termin je za ${range.label}. ${
           b.meetLink ? `<a href="${b.meetLink}">Meet link</a>` : ''
         }</p>`,
       })
-      void p
     }
   }
 }

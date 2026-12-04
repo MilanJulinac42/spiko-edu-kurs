@@ -1,43 +1,22 @@
 import Elysia from 'elysia'
-import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { eq } from 'drizzle-orm'
-import { env } from '../env'
 import { db } from '../db/client'
 import { profiles } from '../db/schema'
 import type { Role } from '@spiko/shared'
-import { checkSession, deviceLabel } from '../services/session-guard'
-
-const JWKS = createRemoteJWKSet(new URL(env.SUPABASE_JWKS_URL))
+import { readToken, verifySession } from '../services/auth-token'
+import { checkSession } from '../services/session-guard'
 
 export type AuthContext = {
   userId: string
   email: string | null
   role: Role
+  sessionId: string
 }
 
 class HttpError extends Error {
   constructor(public statusCode: number, message: string) {
     super(message)
   }
-}
-
-async function verifyJwt(token: string): Promise<AuthContext & { sessionId: string | null }> {
-  const { payload } = await jwtVerify(token, JWKS, {
-    audience: env.SUPABASE_JWT_AUDIENCE,
-  })
-  const userId = String(payload.sub)
-  const email = (payload.email as string | undefined) ?? null
-  const sessionId = (payload.session_id as string | undefined) ?? null
-
-  let role: Role = 'student'
-  const row = await db
-    .select({ role: profiles.role })
-    .from(profiles)
-    .where(eq(profiles.id, userId))
-    .limit(1)
-  if (row[0]?.role) role = row[0].role as Role
-
-  return { userId, email, role, sessionId }
 }
 
 export const auth = new Elysia({ name: 'auth' })
@@ -49,27 +28,34 @@ export const auth = new Elysia({ name: 'auth' })
     }
   })
   .resolve(async ({ headers }) => {
-    const header = headers.authorization
-    if (!header?.startsWith('Bearer ')) {
-      throw new HttpError(401, 'missing bearer token')
-    }
-    let sessionId: string | null
-    let user: AuthContext
+    const token = readToken(headers)
+    if (!token) throw new HttpError(401, 'missing session')
+
+    let claims
     try {
-      const decoded = await verifyJwt(header.slice('Bearer '.length))
-      const { sessionId: sid, ...rest } = decoded
-      sessionId = sid
-      user = rest
-    } catch (e) {
-      if (e instanceof HttpError) throw e
+      claims = await verifySession(token)
+    } catch {
       throw new HttpError(401, 'invalid token')
     }
-    // Anti password-sharing: limit uređaja. Fail-open ako nema session_id.
-    if (sessionId) {
-      const check = await checkSession(user.userId, sessionId, deviceLabel(headers['user-agent']))
-      if (check === 'revoked') {
-        throw new HttpError(401, 'session_revoked')
-      }
+
+    // Odjava / izbacivanje sa drugog uređaja (anti password-sharing)
+    if ((await checkSession(claims.userId, claims.sessionId)) === 'revoked') {
+      throw new HttpError(401, 'session_revoked')
+    }
+
+    let role: Role = 'student'
+    const [row] = await db
+      .select({ role: profiles.role })
+      .from(profiles)
+      .where(eq(profiles.id, claims.userId))
+      .limit(1)
+    if (row?.role) role = row.role as Role
+
+    const user: AuthContext = {
+      userId: claims.userId,
+      email: claims.email || null,
+      role,
+      sessionId: claims.sessionId,
     }
     return { user }
   })
