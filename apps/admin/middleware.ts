@@ -36,5 +36,9 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  // Statički fajlovi iz public/ (logo itd.) moraju proći bez sesije — next/image
+  // ih na self-hosted serveru dohvata internim zahtevom bez cookie-ja.
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)',
+  ],
 }
