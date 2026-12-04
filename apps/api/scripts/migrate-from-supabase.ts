@@ -31,8 +31,8 @@ if (!SRC_URL || !DST_URL) {
 const src = postgres(SRC_URL, { max: 1, prepare: false, connect_timeout: 30 })
 const dst = postgres(DST_URL, { max: 1, prepare: false, connect_timeout: 30 })
 
-/** Tabele koje ne prenosimo (naše nove auth tabele i drizzle meta). */
-const SKIP = new Set(['users', 'password_reset_tokens', '__drizzle_migrations'])
+/** Ne prenosimo: nove auth tabele, stare Supabase sesije (nevažeće) i drizzle meta. */
+const SKIP = new Set(['users', 'password_reset_tokens', 'user_sessions', '__drizzle_migrations'])
 
 async function columns(sql: postgres.Sql, schema: string, table: string) {
   const rows = await sql<{ column_name: string }[]>`
@@ -70,8 +70,13 @@ async function tableOrder(): Promise<string[]> {
   return order
 }
 
-/** Ubaci batch kao JSON; ako batch pukne (FK/NOT NULL), probaj red po red. */
-async function insertRows(table: string, cols: string[], rows: unknown[]) {
+/**
+ * Ubaci batch; `rows` su JSON tekstovi redova koje je napravila IZVORNA baza
+ * (row_to_json) — vrednosti nikad ne prolaze kroz JS tipove, pa se ne gubi
+ * preciznost (npr. mikrosekunde u timestamptz). Ako batch pukne (FK/NOT NULL),
+ * probaj red po red.
+ */
+async function insertRows(table: string, cols: string[], rows: string[]) {
   const colList = cols.map((c) => `"${c}"`).join(', ')
   const stmt = `insert into public."${table}" (${colList})
     select ${colList} from json_populate_recordset(null::public."${table}", $1::text::json)
@@ -79,15 +84,15 @@ async function insertRows(table: string, cols: string[], rows: unknown[]) {
   let inserted = 0
   const failed: string[] = []
   try {
-    const res = await dst.unsafe(stmt, [JSON.stringify(rows)])
+    const res = await dst.unsafe(stmt, [`[${rows.join(',')}]`])
     inserted += res.count
   } catch {
     for (const row of rows) {
       try {
-        const res = await dst.unsafe(stmt, [JSON.stringify([row])])
+        const res = await dst.unsafe(stmt, [`[${row}]`])
         inserted += res.count
       } catch (e) {
-        const id = (row as Record<string, unknown>).id ?? '?'
+        const id = (JSON.parse(row) as Record<string, unknown>).id ?? '?'
         failed.push(`${id}: ${(e as Error).message.slice(0, 120)}`)
       }
     }
@@ -95,7 +100,7 @@ async function insertRows(table: string, cols: string[], rows: unknown[]) {
   return { inserted, failed }
 }
 
-async function copyTable(table: string, srcSchema = 'public', select?: string) {
+async function copyTable(table: string, srcSchema = 'public') {
   const srcCols = await columns(src, srcSchema, table)
   const dstCols = await columns(dst, 'public', table)
   if (!srcCols.length) {
@@ -109,15 +114,15 @@ async function copyTable(table: string, srcSchema = 'public', select?: string) {
   let inserted = 0
   const failed: string[] = []
   for (let off = 0; off < total; off += BATCH) {
-    const rows = await src.unsafe(
-      select ??
-        `select ${cols.map((c) => `"${c}"`).join(', ')} from ${srcSchema}."${table}" ${orderBy} offset ${off} limit ${BATCH}`,
+    const rows = await src.unsafe<{ j: string }[]>(
+      `select row_to_json(t)::text j from (
+         select ${cols.map((c) => `"${c}"`).join(', ')} from ${srcSchema}."${table}" ${orderBy} offset ${off} limit ${BATCH}
+       ) t`,
     )
     if (DRY) continue
-    const r = await insertRows(table, cols, [...rows])
+    const r = await insertRows(table, cols, rows.map((x) => x.j))
     inserted += r.inserted
     failed.push(...r.failed)
-    if (select) break
   }
   const note = dropped.length ? `  (izostavljene kolone: ${dropped.join(', ')})` : ''
   console.log(`  ${table.padEnd(26)} izvor ${String(total).padStart(6)}  preneto ${String(inserted).padStart(6)}${failed.length ? `  PRESKOČENO ${failed.length}` : ''}${note}`)
@@ -134,12 +139,14 @@ if (existing > 0 && !FORCE && !DRY) {
 console.log(DRY ? '== DRY RUN — ništa se ne upisuje ==' : '== Prenos Supabase → Neon ==')
 
 // ── 1. Korisnici ──
-const authUsers = await src<{ id: string; email: string; password_hash: string; created_at: Date; updated_at: Date }[]>`
-  select id, lower(trim(email)) email, coalesce(encrypted_password, '') password_hash,
-         created_at, coalesce(updated_at, created_at) updated_at
-  from auth.users
-  where email is not null and deleted_at is null
-  order by created_at`
+const authUsers = await src<{ id: string; email: string; bcrypt: boolean; j: string }[]>`
+  select t.id::text id, t.email, t.password_hash like '$2%' bcrypt, row_to_json(t)::text j from (
+    select id, lower(trim(email)) email, coalesce(encrypted_password, '') password_hash,
+           created_at, coalesce(updated_at, created_at) updated_at
+    from auth.users
+    where email is not null and deleted_at is null
+  ) t
+  order by t.created_at`
 const seenEmails = new Set<string>()
 const userRows = authUsers.filter((u) => {
   if (seenEmails.has(u.email)) {
@@ -149,7 +156,7 @@ const userRows = authUsers.filter((u) => {
   seenEmails.add(u.email)
   return true
 })
-const noPw = userRows.filter((u) => !u.password_hash.startsWith('$2')).length
+const noPw = userRows.filter((u) => !u.bcrypt).length
 let uInserted = 0
 const uFailed: string[] = []
 if (!DRY) {
@@ -157,7 +164,7 @@ if (!DRY) {
     const r = await insertRows(
       'users',
       ['id', 'email', 'password_hash', 'created_at', 'updated_at'],
-      userRows.slice(i, i + BATCH),
+      userRows.slice(i, i + BATCH).map((u) => u.j),
     )
     uInserted += r.inserted
     uFailed.push(...r.failed)
