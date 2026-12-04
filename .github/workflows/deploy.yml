@@ -9,7 +9,7 @@ name: Build images (GHCR)
 
 on:
   push:
-    branches: [main, hetzner-neon-auth]
+    branches: [main]
   workflow_dispatch: {}
 
 concurrency:
