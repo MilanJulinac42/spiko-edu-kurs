@@ -108,6 +108,16 @@ export const sessionModule = new Elysia({ prefix: '/auth' })
       const ok = await verifyPassword(body.password, user?.passwordHash ?? DUMMY_HASH)
       if (!user || !ok) return status(401, { error: 'Pogrešan email ili lozinka.' })
 
+      // Nalozi preneti iz Supabase-a imaju bcrypt hash ($2a$/$2b$) — pri prvoj
+      // uspešnoj prijavi ga zamenjujemo argon2id hash-om (korisnik ništa ne primećuje).
+      if (user.passwordHash.startsWith('$2')) {
+        await db
+          .update(users)
+          .set({ passwordHash: await hashPassword(body.password), updatedAt: new Date() })
+          .where(eq(users.id, user.id))
+          .catch((e) => console.error('[auth] rehash failed', e))
+      }
+
       await startSession(set, user, headers['user-agent'])
       return { ok: true }
     },
