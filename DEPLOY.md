@@ -3,219 +3,107 @@
 Sve tri aplikacije rade na **jednom Hetzner serveru** (Docker Compose), ispred njih je **Caddy** (reverse proxy + automatski HTTPS). Baza je **Neon** Postgres. Video/audio ostaju na **Bunny**-ju, DNS na **Loopia**-i.
 
 ```
-                 ┌──────────── Hetzner server ────────────┐
-kurs.spikoedu.rs ─┤                                         │
-admin.spikoedu.rs ┤  Caddy :443 ─┬─ web   (Next.js :3000)  │
-api.spikoedu.rs ──┤              ├─ admin (Next.js :3000)  │
-                  │              └─ api   (Bun :4000) ─────┼──► Neon Postgres
-                  └─────────────────────────────────────────┘
+GitHub push ──► GitHub Actions ──► ghcr.io (api / web / admin image-i)
+                                         │  (server povlači na svaka 2 min)
+                 ┌──────────── Hetzner „spiko" (CPX02, Nirnberg) ─┐
+kurs.spikoedu.rs ─┤                                                │
+admin.spikoedu.rs ┤  Caddy :443 ─┬─ web   (Next.js :3000)         │
+api.spikoedu.rs ──┤              ├─ admin (Next.js :3000)         │
+                  │              └─ api   (Bun :4000) ────────────┼──► Neon Postgres (Frankfurt)
+                  └────────────────────────────────────────────────┘
 ```
 
-> `spikoedu.rs` (`@` zapis) = postojeći landing → **ne diramo**.
+> `spikoedu.rs` (`@`) i `www` = postojeći landing → **ne diramo**.
 
-Fajlovi: `deploy/docker-compose.yml`, `deploy/Caddyfile`, `deploy/*.Dockerfile`, `deploy/.env.example`, `deploy/setup-server.sh`, `.github/workflows/deploy.yml`.
+## Trenutno stanje (decembar 2026)
 
----
-
-## 📊 Progress tracker
-
-- [ ] **1. Neon** — projekat + connection stringovi
-- [ ] **2. Server** — `setup-server.sh` (Docker, firewall, swap, deploy korisnik, kod)
-- [ ] **3. `deploy/.env`** — tajne popunjene na serveru
-- [ ] **4. Loopia DNS** — 3 A zapisa na IP servera
-- [ ] **5. Prvo pokretanje** — `docker compose up -d --build`, HTTPS izdat
-- [ ] **6. Admin nalog** — registracija + `role='admin'`
-- [ ] **7. Seed / sadržaj** — seed kurs ili ručni unos
-- [ ] **8. Auto-deploy** — GitHub Actions secrets
-- [ ] **9. Bunny webhook** — produkcioni URL
-- [ ] **10. Smoke test**
-
----
-
-## 1. Neon
-
-1. [console.neon.tech](https://console.neon.tech) → **New Project** → region **AWS Europe Central 1 (Frankfurt)** (najbliže Hetzner Falkenštajnu/Nirnbergu).
-2. **Connect** → kopiraj dva stringa:
-   - **Pooled** (host sadrži `-pooler`) → `DATABASE_URL`
-   - **Direct** (bez `-pooler`) → `DATABASE_URL_DIRECT` (samo za migracije)
-3. Oba moraju imati `?sslmode=require`.
-
-Šema se pravi **automatski** pri prvom startu API kontejnera (`src/db/migrate.ts` primenjuje `apps/api/drizzle/*`). Nema ručnog SQL-a.
-
----
-
-## 2. Server
-
-Preporuka: **CX32** (4 vCPU / 8 GB) ili bar **CX22** (2 vCPU / 4 GB — skript dodaje 2 GB swap-a jer Next build zna da pojede RAM). Ubuntu 24.04, lokacija Falkenstein/Nuremberg.
-
-```bash
-scp deploy/setup-server.sh root@<IP>:~
-ssh root@<IP> bash setup-server.sh
-```
-
-Skript: instalira Docker, uključi `ufw` (samo 22/80/443), doda swap, napravi korisnika `deploy` (u `docker` grupi), klonira repo u `/opt/spikoedu`.
-
----
-
-## 3. `deploy/.env`
-
-```bash
-ssh deploy@<IP>
-cd /opt/spikoedu
-cp deploy/.env.example deploy/.env
-nano deploy/.env
-```
-
-Obavezno popuni:
-
-| Promenljiva | Odakle |
+| Šta | Gde |
 |---|---|
-| `DATABASE_URL`, `DATABASE_URL_DIRECT` | Neon (korak 1) |
-| `AUTH_JWT_SECRET` | `openssl rand -base64 48` — **nova** vrednost za produkciju |
-| `AUTH_COOKIE_DOMAIN` | `.spikoedu.rs` (već upisano) |
-| `BUNNY_*` | Bunny dashboard (isto kao ranije) |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | ⚠️ API trenutno **ne startuje bez `OPENAI_API_KEY`** |
-| `EMAIL_API_KEY` | Resend — bez njega reset lozinke ne stiže mejlom (link ide samo u log) |
+| Server | Hetzner projekat **spiko**, server **spiko**, CPX02 (1 vCPU / 1 GB + 2 GB swap), `178.104.49.54`, Ubuntu 26.04 |
+| Kod na serveru | `/opt/spikoedu` (korisnik `deploy`), tajne u `/opt/spikoedu/deploy/.env` (chmod 600) |
+| Baza | Neon projekat **spiko-edu** (AWS Frankfurt) — podaci preneti iz Supabase-a 04.12.2026. |
+| DNS (Loopia) | `kurs`, `admin`, `api` → A `178.104.49.54`, TTL 600 |
+| HTTPS | Caddy, Let's Encrypt — automatski izdaje i obnavlja |
+| Auto-deploy | grana iz `DEPLOY_BRANCH` u `/etc/systemd/system/spiko-update.service` (trenutno `hetzner-neon-auth`, posle merge-a → `main`) |
 
-`chmod 600 deploy/.env` — fajl se nikad ne commituje (`.gitignore`).
+Fajlovi: `deploy/docker-compose.yml`, `deploy/Caddyfile`, `deploy/*.Dockerfile`, `deploy/update.sh`, `deploy/setup-server.sh`, `deploy/.env.example`, `.github/workflows/deploy.yml`.
 
 ---
 
-## 4. Loopia DNS
+## Kako radi deploy
 
-Loopia → **Domains** → `spikoedu.rs` → **DNS Editor**. Obriši stare CNAME-ove (Vercel/Railway) i dodaj:
+1. Push na `main` (ili `hetzner-neon-auth`) → **GitHub Actions** builduje 3 image-a i šalje ih na `ghcr.io/milanjulinac42/spiko-edu-{api,web,admin}` (`:latest` + `:<sha>`). Ne treba nijedan secret — koristi se `GITHUB_TOKEN`. Paketi su javni (kao i repo), pa server povlači bez tokena.
+2. Na serveru **`spiko-update.timer`** na svaka 2 min pokreće `deploy/update.sh`: `git reset` na granu (compose/Caddyfile), `docker compose pull`, `up -d` (restartuje samo izmenjeno).
+3. API pri startu primenjuje nove migracije (`src/db/migrate.ts`), pa server.
 
-| Type | Name | Value | TTL |
-|---|---|---|---|
-| A | `kurs` | `<IP servera>` | 3600 |
-| A | `admin` | `<IP servera>` | 3600 |
-| A | `api` | `<IP servera>` | 3600 |
+`NEXT_PUBLIC_*` vrednosti se ugrađuju u build (vidi `env:` u workflow-u). `BUNNY_LIBRARY_ID` je GitHub repo **variable**.
 
-(+ AAAA zapisi sa IPv6 adresom servera, ako želiš IPv6.) **`@` zapis za landing ostaje netaknut.**
+> Next build ne može na serveru sa 1 GB RAM-a — zato build ide u Actions.
+
+---
+
+## Operativa
 
 ```bash
-nslookup kurs.spikoedu.rs
-```
-
----
-
-## 5. Prvo pokretanje
-
-Kad DNS pokazuje na server:
-
-```bash
-cd /opt/spikoedu
-docker compose -f deploy/docker-compose.yml up -d --build
-docker compose -f deploy/docker-compose.yml logs -f api caddy
-```
-
-- `api` log: `[migrate] done` pa `[api] http://localhost:4000`
-- `caddy` log: `certificate obtained successfully` za sva 3 domena
-
-```bash
-curl https://api.spikoedu.rs/health      # {"ok":true}
-curl https://api.spikoedu.rs/keepalive   # {"ok":true,"db":true}
-```
-
-Prvi build traje ~5–10 min (dve Next aplikacije).
-
----
-
-## 6. Admin nalog
-
-1. Registruj se na `https://kurs.spikoedu.rs/register`.
-2. U Neon **SQL Editor**-u:
-   ```sql
-   update profiles set role = 'admin'
-   where id = (select id from users where email = 'tvoj@email.rs');
-   ```
-3. Prijavi se na `https://admin.spikoedu.rs` (isti nalog — cookie važi za ceo `.spikoedu.rs`).
-
----
-
-## 7. Sadržaj
-
-Baza je nova (stari Supabase podaci se **ne** prenose). Opcije:
-- seed nemačkog A1 kursa:
-  ```bash
-  docker compose -f deploy/docker-compose.yml exec api bun run src/seed/german-a1.ts
-  ```
-- ili ručni unos kroz admin.
-
----
-
-## 8. Auto-deploy (GitHub Actions)
-
-`.github/workflows/deploy.yml` na svaki push na `main`: SSH → `git reset --hard origin/main` → `docker compose up -d --build` → `/health` provera.
-
-1. Lokalno napravi ključ samo za deploy: `ssh-keygen -t ed25519 -f spiko-deploy -N ""`
-2. Javni ključ (`spiko-deploy.pub`) dodaj na serveru u `/home/deploy/.ssh/authorized_keys`.
-3. GitHub repo → **Settings → Secrets and variables → Actions**:
-   - `HETZNER_HOST` = IP servera
-   - `HETZNER_USER` = `deploy`
-   - `HETZNER_SSH_KEY` = sadržaj privatnog `spiko-deploy` fajla
-4. **Actions → Deploy (Hetzner) → Run workflow** za probu.
-
----
-
-## 9. Bunny webhook
-
-Bunny → **Stream library → Settings → Webhook URL**: `https://api.spikoedu.rs/webhooks/bunny` → **Send test webhook**.
-
----
-
-## 10. Smoke test (incognito)
-
-- [ ] `https://kurs.spikoedu.rs` → landing
-- [ ] `/register` → nov nalog → dashboard
-- [ ] Odjava → `/dashboard` vraća na `/login`
-- [ ] `/forgot` → mejl stiže → `/reset?token=…` → nova lozinka radi
-- [ ] Podešavanja → promena lozinke (traži trenutnu)
-- [ ] `https://admin.spikoedu.rs` → admin login → izmena kursa → „Sačuvano"
-- [ ] Lekcija sa videom igra (Bunny)
-- [ ] Highlight reči → prevod
-
----
-
-## 🔧 Operativa
-
-```bash
+ssh root@178.104.49.54
 cd /opt/spikoedu
 docker compose -f deploy/docker-compose.yml ps
 docker compose -f deploy/docker-compose.yml logs -f --tail=100 api
-docker compose -f deploy/docker-compose.yml restart api
+systemctl list-timers spiko-update.timer          # kad je poslednji/sledeći update
+journalctl -u spiko-update.service -n 50          # log update-a
+sudo -u deploy bash deploy/update.sh              # ručni update odmah
 ```
 
-**Rollback:** `git reset --hard <stari-commit> && docker compose -f deploy/docker-compose.yml up -d --build`. Neon ima **point-in-time restore** (Branches → Restore) za bazu.
+**Rollback:** `IMAGE_TAG=<sha> docker compose -f deploy/docker-compose.yml up -d` (svaki build ima i `:<sha>` tag). Neon ima **point-in-time restore** (Branches → Restore).
 
-**Nova migracija:** izmeni `apps/api/src/db/schema.ts` → `npm run db:generate` → commit `apps/api/drizzle/*` → deploy (primeni se sama pri startu).
+**Nova migracija:** izmeni `apps/api/src/db/schema.ts` → `npm run db:generate` → commit `apps/api/drizzle/*` → push (primeni se sama pri startu API-ja).
 
-## 🔧 Troubleshooting
+**Izmena tajni:** uredi `/opt/spikoedu/deploy/.env` → `docker compose -f deploy/docker-compose.yml up -d`. Za `NEXT_PUBLIC_*` treba nov build (izmena workflow-a).
 
-**Login prođe, ali odmah vraća na `/login`**
-→ `AUTH_JWT_SECRET` nije isti za api i web/admin (u compose-u svi čitaju isti iz `deploy/.env` — proveri da nije prazan), ili `AUTH_COOKIE_DOMAIN` nije `.spikoedu.rs`.
-
-**„Failed to fetch" / CORS**
-→ `FRONTEND_ORIGIN` mora imati oba domena, comma-separated, sa `https://`.
-
-**Caddy ne dobija sertifikat**
-→ DNS još ne pokazuje na server, ili su portovi 80/443 zatvoreni (`ufw status`).
-
-**Build pukne sa „Killed" / OOM**
-→ server ima premalo RAM-a; proveri swap (`swapon --show`) ili uzmi CX32.
-
-**Video ne igra**
-→ `BUNNY_CDN_HOSTNAME` i `BUNNY_TOKEN_AUTH_KEY`; token potpis zavisi od tačnog hostname-a.
+**Admin nalog:** u Neon SQL Editor-u
+```sql
+update profiles set role = 'admin' where id = (select id from users where email = 'neko@email.rs');
+```
 
 ---
 
-## 📌 Roadmap posle deploy-a
+## Novi server od nule
+
+1. Hetzner: Ubuntu, SSH ključ, x86. `scp deploy/setup-server.sh root@<IP>:~ && ssh root@<IP> "DEPLOY_BRANCH=main bash setup-server.sh"` — Docker, ufw (22/80/443), 2 GB swap, korisnik `deploy`, repo u `/opt/spikoedu`, systemd timer.
+2. `scp deploy/.env root@<IP>:/opt/spikoedu/deploy/.env` → `chown deploy:deploy`, `chmod 600`.
+3. `sudo -u deploy bash /opt/spikoedu/deploy/update.sh && systemctl enable --now spiko-update.timer`
+4. Loopia DNS: `kurs`, `admin`, `api` → A na novi IP (CNAME prvo obrisati — Loopia ne dozvoljava oba).
+
+---
+
+## Migracija iz Supabase-a (urađeno 04.12.2026.)
+
+`apps/api/scripts/migrate-from-supabase.ts` — prenosi `auth.users` → `users` (isti UUID, bcrypt hash) i sve `public` tabele (redosled po FK, JSON koji pravi izvorna baza → bez gubitka preciznosti, idempotentno). Preneto: 3 naloga, 4 kursa, 4 modula, 26 lekcija, 5 vežbi + napredak, beleške, bookmark-ovi, AI razgovori, nastavnici, termini. Provereno MD5 otiskom po tabeli — identično. Stare Supabase sesije nisu prenete → **svako se jednom ponovo prijavi istom lozinkom**; login tada tiho menja bcrypt hash u argon2id.
+
+---
+
+## Troubleshooting
+
+**Login prođe, ali odmah vraća na `/login`** → `AUTH_JWT_SECRET` prazan/različit, ili `AUTH_COOKIE_DOMAIN` nije `.spikoedu.rs`.
+
+**„Failed to fetch" / CORS** → `FRONTEND_ORIGIN` mora imati oba domena sa `https://`, comma-separated.
+
+**Caddy ne dobija sertifikat** → DNS ne pokazuje na server ili su 80/443 zatvoreni (`ufw status`).
+
+**Nova verzija se ne pojavljuje** → `gh run list` (da li je build prošao), pa `journalctl -u spiko-update.service -n 50` na serveru.
+
+**Server spor / OOM** → `free -m`, `docker stats`; `mem_limit` po servisu je u compose-u. Ako zatreba, Hetzner „Rescale" na CPX12 (2 GB) bez reinstalacije.
+
+---
+
+## Preostalo / roadmap
 
 | Prioritet | Stavka | Detalj |
 |---|---|---|
-| **Odmah** | **Resend domen** | Verifikuj `spikoedu.rs` u Resend-u, upiši `EMAIL_API_KEY` — bez toga reset lozinke ne stiže. |
+| **Odmah** | **Merge u `main`** | Posle merge-a: na serveru `DEPLOY_BRANCH=main` u `spiko-update.service` + `systemctl daemon-reload`; iz workflow-a ukloniti granu `hetzner-neon-auth`. |
+| **Odmah** | **Resend ključ** | DNS zapisi za Resend (`resend._domainkey`, `send`) već postoje; upiši `EMAIL_API_KEY` u `deploy/.env` — bez toga reset lozinke ne šalje mejl. |
+| **Uskoro** | **Gašenje starog** | Supabase `spiko-edu` ponovo pauzirati; Vercel i Railway projekte ugasiti; TXT `_railway-verify.api` u Loopia-i obrisati. |
 | **Aneks** | **Zakazivanje časova** | Google Calendar (Emin) + Zoom link. |
 | **Kasnije** | **Raiffeisen naplata** | `https://api.spikoedu.rs/payments/callback` (HMAC). NIKAD Stripe. |
 | **Kasnije** | **Whisper transkript** | OpenAI ključ već postoji. |
 | **Faza „ko zna koja"** | **Google OAuth login** | `GOOGLE_*` env. |
-| **Kad krene naplata** | **Staging baza** | Neon branch `staging` za testiranje. |
